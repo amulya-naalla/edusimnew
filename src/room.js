@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import { syncBoardZoomImage } from './dialogue.js';
 
 // ─── Palette ───────────────────────────────────────────────
 const C = {
@@ -127,56 +128,48 @@ export function buildRoom(scene) {
     scene.add(shaft);
   });
 
-  // ─── Blackboard ────────────────────────────────────────────
+  // ─── Projector Screen (Replaces Blackboard) ─────────────────────────
   const boardGroup = new THREE.Group();
-  boardGroup.name = 'blackboard';
+  boardGroup.name = 'blackboard'; // retain internal name for raycaster logic
 
-  const boardFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(8.5, 2.8, 0.15),
-    mat(C.board_frame)
+  // Top roller housing
+  const roller = new THREE.Mesh(
+    new THREE.BoxGeometry(8, 0.25, 0.25),
+    mat(C.metal)
   );
-  boardFrame.position.set(0, 0, 0);
-  boardGroup.add(boardFrame);
+  roller.position.set(0, 1.4, 0);
+  boardGroup.add(roller);
 
-  const board = new THREE.Mesh(
-    new THREE.BoxGeometry(8, 2.4, 0.18),
-    mat(C.blackboard)
+  // The white PPT canvas (16:9 aspect = ~ 6.4 x 3.6, scaled slightly)
+  const canvasMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(7.2, 4.05, 0.05),
+    mat(0xffffff)
   );
-  board.position.set(0, 0, 0.02);
-  board.name = 'board_surface';
-  boardGroup.add(board);
+  canvasMesh.position.set(0, -0.7, 0);
+  canvasMesh.name = 'board_surface';
+  boardGroup.add(canvasMesh);
 
-  // Image Plane
+  // Bottom weight bar
+  const weightBar = new THREE.Mesh(
+    new THREE.BoxGeometry(7.4, 0.1, 0.1),
+    mat(C.metal)
+  );
+  weightBar.position.set(0, -2.75, 0);
+  boardGroup.add(weightBar);
+
+  // Image Plane (where the texture is projected)
+  // Perfectly fits inside the canvas
   blackboardPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(7.8, 2.2),
-    new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, flatShading: true })
+    new THREE.PlaneGeometry(7.1, 3.9),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0 }) // flat shading removed so image is sharp, Basic so it glows slightly
   );
-  blackboardPlane.position.set(0, 0, 0.115); // slightly in front of the board
+  blackboardPlane.position.set(0, -0.7, 0.03); // slightly in front of canvas
   boardGroup.add(blackboardPlane);
 
-  // Chalk ledge
-  const ledge = new THREE.Mesh(
-    new THREE.BoxGeometry(8.5, 0.12, 0.3),
-    mat(C.board_frame)
-  );
-  ledge.position.set(0, -1.3, 0.1);
-  boardGroup.add(ledge);
-
-  // Chalk pieces
-  [-1.5, 0.2, 1.8].forEach((x, i) => {
-    const chalk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.25, 6),
-      mat([0xffffff, 0xffff99, 0xff9999][i])
-    );
-    chalk.rotation.z = Math.PI / 2;
-    chalk.position.set(x, -1.28, 0.25);
-    boardGroup.add(chalk);
-  });
-
-  boardGroup.position.set(0, 2.6, -D / 2 + 0.2);
+  boardGroup.position.set(0, 3.0, -D / 2 + 0.2); // raised higher so it's clearly visible over teacher
   scene.add(boardGroup);
-  interactables.push(board);
-  board.userData = { type: 'blackboard' };
+  interactables.push(canvasMesh);
+  canvasMesh.userData = { type: 'blackboard' };
 
   // ─── Teacher's desk ────────────────────────────────────────
   const teacherDesk = buildDesk(1.8, 0.9, scene, 0, 0, -D / 2 + 2.5);
@@ -247,16 +240,16 @@ const textureLoader = new THREE.TextureLoader();
  */
 export function setBlackboardImage(url) {
   if (!blackboardPlane) return;
+  syncBoardZoomImage(url); // keep zoom overlay in sync
   if (!url) {
     blackboardPlane.material.opacity = 0;
     return;
   }
   textureLoader.load(url, (tex) => {
-    // Prevent aspect ratio distortion
     tex.colorSpace = THREE.SRGBColorSpace;
     blackboardPlane.material.map = tex;
-    blackboardPlane.material.color.setHex(0xffffff); // reset color to white
-    blackboardPlane.material.opacity = 0.8; // blend with blackboard slightly
+    blackboardPlane.material.color.setHex(0xffffff);
+    blackboardPlane.material.opacity = 0.8;
     blackboardPlane.material.needsUpdate = true;
   });
 }

@@ -25,6 +25,15 @@ const interactPrompt  = document.getElementById('interact-prompt');
 const interactLabel   = document.getElementById('interact-label');
 const crosshair       = document.getElementById('crosshair');
 const bubblesContainer = document.getElementById('bubbles-container');
+const boardZoomOverlay = document.getElementById('board-zoom-overlay');
+const boardZoomImg     = document.getElementById('board-zoom-img');
+const boardZoomEmpty   = document.getElementById('board-zoom-empty');
+const boardZoomTopic   = document.getElementById('board-zoom-topic');
+const boardZoomClose   = document.getElementById('board-zoom-close');
+
+// Current board image URL (kept in sync by room.js via setBlackboardImage)
+let _currentBoardImageUrl = null;
+export function syncBoardZoomImage(url) { _currentBoardImageUrl = url; }
 
 let dialogueFadeTimer = null;
 let answerResolve = null;
@@ -43,10 +52,19 @@ export function initHUD() {
     if (e.code === 'KeyN' && !state.isAnswerModalOpen) {
       toggleNotes();
     }
+    // B key — toggle board zoom
+    if (e.code === 'KeyB' && !state.isAnswerModalOpen && !state.isNotesOpen) {
+      if (boardZoomOverlay.classList.contains('hidden')) openBoardZoom();
+      else closeBoardZoom();
+    }
     if (e.code === 'Escape') {
       if (state.isNotesOpen) closeNotes();
+      if (!boardZoomOverlay.classList.contains('hidden')) closeBoardZoom();
     }
   });
+
+  // Board zoom close button
+  boardZoomClose.addEventListener('click', closeBoardZoom);
 
   // Copy notes
   notesCopy.addEventListener('click', () => {
@@ -55,6 +73,32 @@ export function initHUD() {
     notesCopy.textContent = '✓ Copied!';
     setTimeout(() => { notesCopy.textContent = '📋 Copy Notes'; }, 2000);
   });
+}
+
+// ─── Board Zoom ─────────────────────────────────────────────────────────────
+export function openBoardZoom(label) {
+  const topic = label || state.conceptLabel || 'Presentation';
+  boardZoomTopic.textContent = `📋 ${topic.toUpperCase()}`;
+
+  if (_currentBoardImageUrl) {
+    boardZoomImg.src = _currentBoardImageUrl;
+    boardZoomImg.style.display = 'block';
+    boardZoomEmpty.style.display = 'none';
+  } else {
+    boardZoomImg.style.display = 'none';
+    boardZoomEmpty.style.display = 'block';
+    boardZoomEmpty.textContent = topic
+      ? `Today’s Topic: ${topic}`
+      : 'No content on the board yet';
+  }
+
+  boardZoomOverlay.classList.remove('hidden');
+  unlockPointer();
+}
+
+export function closeBoardZoom() {
+  boardZoomOverlay.classList.add('hidden');
+  if (!state.isAnswerModalOpen && !state.isNotesOpen) lockPointer();
 }
 
 // ─── Phase banner ──────────────────────────────────────────────────────────
@@ -201,6 +245,15 @@ export function dismissBubble(name) {
 
 export function dismissAllBubbles() {
   activeBubbles.forEach((_, name) => dismissBubble(name));
+}
+
+/**
+ * Update the text of an existing thought bubble in-place.
+ * Useful for replacing a fast fallback with a freshly generated LLM thought.
+ */
+export function updateThoughtBubble(name, text) {
+  const entry = activeBubbles.get(name);
+  if (entry) entry.el.textContent = text;
 }
 
 // ─── Answer Input Modal ───────────────────────────────────────────────────

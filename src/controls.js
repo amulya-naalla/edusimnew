@@ -35,9 +35,11 @@ export function initControls(cam, domElement, interactableList, onInteract) {
   interactables = interactableList;
   onInteractCb = onInteract;
 
-  camera.position.set(0, PLAYER_HEIGHT, 5.5);
+  // Spawn player at their assigned desk (front row left: x=-3, z=-1)
+  // We offset z slightly so they sit precisely behind the desk surface
+  camera.position.set(-3, PLAYER_HEIGHT, -0.2);
   camera.rotation.order = 'YXZ';
-  camera.rotation.y = Math.PI; // face toward the front of the room
+  camera.rotation.y = 0; // face forward (0 rads) toward the teacher
 
   controls = new PointerLockControls(camera, domElement);
   raycaster = new THREE.Raycaster();

@@ -125,6 +125,17 @@
   <!-- Thought bubbles container -->
   <div id="bubbles-container"></div>
 
+  <!-- Board Zoom Overlay (B key or click board) -->
+  <div id="board-zoom-overlay" class="hidden">
+    <div class="board-zoom-topic" id="board-zoom-topic">📋 PRESENTATION</div>
+    <div class="board-zoom-frame">
+      <img id="board-zoom-img" src="" alt="Presentation slide" style="display:none;" />
+      <span class="board-zoom-empty" id="board-zoom-empty">No presentation loaded yet</span>
+    </div>
+    <button class="board-zoom-close" id="board-zoom-close">✕ Close</button>
+    <span class="board-zoom-hint">Press B or ESC to close</span>
+  </div>
+
   <!-- Answer Input Modal -->
   <div id="answer-modal" class="hidden">
     <div class="answer-modal-inner">

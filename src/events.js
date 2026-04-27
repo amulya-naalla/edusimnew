@@ -3,13 +3,14 @@
  * Drives the full session sequence and injects dynamic side events.
  */
 
+import * as THREE from 'three';
 import { state, resetSession, pushMessage, addNote } from './state.js';
 import { buildSystemPrompt, getPeerBubble, SUBJECTS } from './topics.js';
-import { streamTeacherTurn, getPeerAnswer, getFallbackDialogue } from './api.js';
+import { streamTeacherTurn, getPeerAnswer, getFallbackDialogue, generatePeerDoubt } from './api.js';
 import {
   setPhase, showDialogue, appendDialogueChunk, finaliseDialogue,
-  hideDialogue, showThoughtBubble, promptPlayerAnswer,
-  openNotes, showEndScreen, dismissAllBubbles,
+  hideDialogue, showThoughtBubble, updateThoughtBubble, promptPlayerAnswer,
+  openNotes, openBoardZoom, showEndScreen, dismissAllBubbles,
 } from './dialogue.js';
 import { setPeerState, setTeacherState } from './characters.js';
 import { setBlackboardImage } from './room.js';
@@ -46,6 +47,7 @@ export async function startSession(subject, conceptKey) {
     state.peerStates[p.name] = p.state;
   });
 
+  // NOTE: doubt loop is started later, at lecture phase
   await delay(600);
 
   // ── 1. INTRO ──────────────────────────────────────────────
@@ -57,31 +59,54 @@ export async function startSession(subject, conceptKey) {
   const introPrompt = `[PHASE: INTRO] Begin the class on "${state.conceptLabel}". In 2-3 spoken sentences: greet the class, name the topic exactly as "${state.conceptLabel}", and explain in one sentence why it matters or where it appears in the real world. Start immediately — no "today we will" preamble.`;
 
   pushMessage('user', introPrompt);
-  await teacherSpeak(systemPrompt, `Good ${getTimeOfDay()}, everyone. Today we're covering ${state.conceptLabel}.`);
+  await teacherSpeak(
+    systemPrompt,
+    `Good ${getTimeOfDay()}, everyone. Today we're covering ${state.conceptLabel} — one of the most important ideas in this course. Let's get started.`
+  );
 
   await delay(1200);
 
   // ── 2. LECTURE PHASE (2–3 exchanges) ─────────────────────
   setPhase('lecture');
-  
-  // Show image on board
-  const boardImage = SUBJECTS[subject].image;
-  if (boardImage) setBlackboardImage(boardImage);
-  
+  startDoubtLoop(); // students start forming doubts once lecture begins
+
+  // Show image on board dynamically based on the specific teaching concept
+  const conceptName = encodeURIComponent(state.conceptLabel + " educational presentation slide diagram white background clean line art");
+  const boardImage = SUBJECTS[subject].concepts[conceptKey].image || 
+                     `https://image.pollinations.ai/prompt/${conceptName}?width=950&height=534&nologo=true`;
+  setBlackboardImage(boardImage);
+
   setTeacherState(teacherRef, 'WRITING');
 
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     await delay(800);
     await maybeFireSideEvent('lecture');
 
     const keyPoints = concept.keyPoints || [];
-    const lecturePrompt = i === 0
-      ? `[PHASE: LECTURE 1] Teach the first 2 key points of "${state.conceptLabel}". State each point as a clear fact or principle, then give one concrete real-world example. End by asking Priya or Raj a direct question about one of those points. Do NOT ask the Player. Do NOT use filler.`
-      : `[PHASE: LECTURE 2] Teach the next 2 key points of "${state.conceptLabel}" — do not repeat anything from the previous turn. Give one brief example or equation. End by asking Arjun, Lena, or Sofia a direct question about the new material. Do NOT ask the Player.`;
+    let lecturePrompt = '';
+    let lectureFallback = '';
+
+    if (i === 0) {
+      lecturePrompt = `[PHASE: LECTURE 1] Teach the first key point of "${state.conceptLabel}". State the rule or fact clearly, then give one concrete real-world example. End by asking Priya or Raj a direct, challenging question about it. Do NOT ask the Player. Do NOT use filler.`;
+      lectureFallback = `Let's begin with the foundations of ${state.conceptLabel}. ${
+        keyPoints[0] || 'The first key principle defines the entire framework.'
+      } Priya — can you tell me what this implies in a real-world scenario?`;
+    } else if (i === 1) {
+      lecturePrompt = `[PHASE: LECTURE 2] Teach the next key concept of "${state.conceptLabel}" — introduce new information, do not repeat the previous turn. Give a brief example or equation. End by asking Arjun, Lena, or Sofia a mid-level question about the new material. Do NOT ask the Player.`;
+      lectureFallback = `Building on that, let's cover the next core idea. ${
+        keyPoints[1] || 'This concept extends what we just covered.'
+      } Arjun — how would you apply this to a new problem?`;
+    } else {
+      lecturePrompt = `[PHASE: LECTURE 3] Cover the final advanced aspect of "${state.conceptLabel}". Provide a counter-intuitive fact or an edge case. End by asking Kai or Zoe a basic question to test their attention. Do NOT ask the Player.`;
+      lectureFallback = `Finally, we must consider the edge cases. ${
+        keyPoints[2] || 'Sometimes the standard rules break down under extreme conditions.'
+      } Zoe — are you following this? What's the main takeaway so far?`;
+    }
 
     pushMessage('user', lecturePrompt);
-    setTeacherState(teacherRef, i % 2 === 0 ? 'WRITING' : 'TALKING');
-    await teacherSpeak(systemPrompt);
+    // Alternate between writing and pointing during lectures to show dynamism
+    setTeacherState(teacherRef, i % 2 === 0 ? 'WRITING' : 'POINTING');
+    await teacherSpeak(systemPrompt, lectureFallback);
 
     await delay(600);
 
@@ -106,13 +131,19 @@ export async function startSession(subject, conceptKey) {
 
     // Teacher feedback — reuse the already-fetched peer answer
     pushMessage('user', `${peerName} just answered: "${lastPeerAns || 'something reasonable'}". Give a brief 1-2 sentence feedback on their answer.`);
-    await teacherSpeak(systemPrompt);
+    const kpAll = concept.keyPoints || [];
+    await teacherSpeak(
+      systemPrompt,
+      `Good effort, ${peerName}. The key thing to remember is: ${
+        kpAll[i] || state.conceptLabel + ' requires precise understanding of each component.'
+      } Let's continue.`
+    );
     await delay(600);
   }
 
   // ── 3. Q&A PHASE ──────────────────────────────────────────
   setPhase('qa');
-  setTeacherState(teacherRef, 'TALKING');
+  setTeacherState(teacherRef, 'POINTING');
   await delay(600);
   await maybeFireSideEvent('qa');
 
@@ -122,7 +153,10 @@ export async function startSession(subject, conceptKey) {
     const q = SUBJECTS[subject].concepts[conceptKey].sampleQuestion;
     const pdfCtx = SUBJECTS[subject].concepts[conceptKey].pdfContext;
     pushMessage('user', `[PHASE: Q&A] Ask ${struggler.name} this exact question: "${q}" — address them by name. Keep the question direct and specific to "${state.conceptLabel}". Do not add preamble.`);
-    await teacherSpeak(systemPrompt);
+    await teacherSpeak(
+      systemPrompt,
+      `${struggler.name}, let me put this directly to you: ${q}`
+    );
     await delay(800);
 
     setPeerState(struggler, 'ANSWERING');
@@ -131,18 +165,23 @@ export async function startSession(subject, conceptKey) {
     pushMessage('assistant', wrongAns);
     setPeerState(struggler, 'DISTRACTED');
 
+    const corrKp = concept.keyPoints || [];
     pushMessage('user', `[PHASE: Q&A CORRECTION] ${struggler.name} just said: "${wrongAns}". Correct them in exactly 2 sentences: first name the specific misconception, then state the correct fact about "${state.conceptLabel}". Be encouraging but precise.`);
-    await teacherSpeak(systemPrompt);
+    await teacherSpeak(
+      systemPrompt,
+      `Not quite — there's an important distinction here. ${
+        corrKp[1] || 'The correct understanding of ' + state.conceptLabel + ' requires starting from first principles.'
+      } Don't worry, let's work through it together.`
+    );
     await delay(600);
   }
 
   // ── 4. COLD CALL ──────────────────────────────────────────
   setPhase('coldcall');
-  setTeacherState(teacherRef, 'TALKING');
+  setTeacherState(teacherRef, 'POINTING');
   await delay(1000);
 
-  const coldCallQ = SUBJECTS[subject].concepts[conceptKey].sampleQuestion;
-  pushMessage('user', `[PHASE: COLD CALL] Address the [Player] directly. Say exactly "Alright, let\'s hear from you." then ask them: "${coldCallQ}". Do not add any preamble before the cold-call phrase.`);
+  pushMessage('user', `[PHASE: COLD CALL] Address the [Player] directly. Say exactly "Alright, let\'s hear from you." then invent a brand new, challenging, thought-provoking question about "${state.conceptLabel}" that hasn't been asked yet today. Do not answer it yourself.`);
 
   // Stream teacher cold-call
   let coldCallText = '';
@@ -153,11 +192,18 @@ export async function startSession(subject, conceptKey) {
       systemPrompt,
       chunk => { appendDialogueChunk(chunk); coldCallText += chunk; },
       full  => { pushMessage('assistant', full); finaliseDialogue('Professor Chen', full).then(() => resolve()); },
-      ()    => { showDialogue('Professor Chen', "Alright, let's hear from you. " + coldCallQ).then(() => resolve()); }
+      ()    => {
+        const fbQ = concept.sampleQuestion || 'Can you summarize how this all fits together?';
+        coldCallText = "Alright, let's hear from you. " + fbQ;
+        showDialogue('Professor Chen', coldCallText).then(() => resolve());
+      }
     );
   });
 
-  addNote('Cold Call Question', coldCallQ);
+  // Since it's dynamic, extract the last sentence as the question for notes
+  const matchQ = coldCallText.match(/([^.?!]+[?])/g);
+  const guessedQ = matchQ ? matchQ[matchQ.length - 1].trim() : 'Cold Call Question';
+  addNote('Professor asked', guessedQ);
   await delay(1200);
 
   // ── 5. PLAYER ANSWERS ────────────────────────────────────
@@ -172,8 +218,14 @@ export async function startSession(subject, conceptKey) {
   setTeacherState(teacherRef, 'TALKING');
 
   pushMessage('user', playerAnswer);
-  pushMessage('user', `[PHASE: EVALUATION] The student just answered: "${playerAnswer}". Evaluate it in 3-4 sentences: name what was correct and specific, name what was missing or incorrect relative to "${state.conceptLabel}", and give a SCORE: X/5 where X reflects accuracy and depth. Be direct — no vague praise.`);
-  await teacherSpeak(systemPrompt);
+  pushMessage('user', `[PHASE: EVALUATION] The student just answered: "${playerAnswer}". Provide a detailed, 4-6 sentence educational evaluation: 1. State if they are right or wrong. 2. Thoroughly explain *why* using a concrete technical fact or formula about "${state.conceptLabel}". 3. Point out one missing nuance. 4. Finally, end with SCORE: X/5.`);
+  const evalKp = concept.keyPoints || [];
+  await teacherSpeak(
+    systemPrompt,
+    `Your answer gives us a good starting point. The core underlying mechanism of ${state.conceptLabel} requires strict adherence to its rules. For instance, ${
+      evalKp[0] || 'we cannot ignore the foundational constraints.'
+    } You missed some of the deeper technical nuance, but the intuition is there. SCORE: 3/5.`
+  );
 
   // Parse score from teacher's evaluation
   const evalText = state.messages[state.messages.length - 1]?.content || '';
@@ -190,7 +242,15 @@ export async function startSession(subject, conceptKey) {
   await delay(600);
 
   pushMessage('user', `[PHASE: CLOSING] Close today's session on "${state.conceptLabel}". In 3-4 sentences summarise exactly which concepts and facts were covered today — name them specifically, do not speak in generalities. End with: KEY TAKEAWAY: followed by one memorable sentence that captures the single most important idea from "${state.conceptLabel}".`);
-  await teacherSpeak(systemPrompt);
+  const closingKp = concept.keyPoints || [];
+  await teacherSpeak(
+    systemPrompt,
+    `Today we covered ${state.conceptLabel} in depth. ${
+      closingKp.slice(0, 3).join(' We also established that ')
+    } KEY TAKEAWAY: ${
+      closingKp[0] || 'Mastering the fundamentals of ' + state.conceptLabel + ' is essential to progress in this subject.'
+    }`
+  );
 
   // Parse key takeaway
   const closingText = state.messages[state.messages.length - 1]?.content || '';
@@ -203,6 +263,7 @@ export async function startSession(subject, conceptKey) {
   // ── 8. SESSION END ────────────────────────────────────────
   setPhase('done');
   state.isActive = false;
+  stopDoubtLoop();
   setTeacherState(teacherRef, 'IDLE');
   setBlackboardImage(null);
   unlockMovement(); // Player can explore freely after class
@@ -318,7 +379,7 @@ export function handleInteraction(obj, peers, screenPos) {
 
   switch (type) {
     case 'blackboard':
-      showDialogue('Blackboard', `📋 Today's Topic: ${state.conceptLabel || 'Select a concept to begin'}`);
+      openBoardZoom(state.conceptLabel);
       break;
 
     case 'locker':
@@ -347,14 +408,88 @@ export function handleInteraction(obj, peers, screenPos) {
       if (!name) return;
       const peer = peers.find(p => p.name === name);
       if (!peer) return;
-      const bubble = getPeerBubble(name, state.conceptLabel);
-      if (screenPos) showThoughtBubble(name, bubble, screenPos);
+      // Show fallback immediately, then upgrade to LLM-generated thought
+      const fallbackBubble = getPeerBubble(name, state.conceptLabel);
+      if (screenPos) {
+        showThoughtBubble(name, fallbackBubble, screenPos);
+        const pdfCtx = state.subject
+          ? SUBJECTS[state.subject]?.concepts[state.conceptKey]?.pdfContext || null
+          : null;
+        generatePeerDoubt(name, peer.level, state.conceptLabel || 'class topic', pdfCtx)
+          .then(thought => updateThoughtBubble(name, thought));
+      }
       break;
     }
 
     default:
       break;
   }
+}
+
+// ─── Autonomous doubt loop ────────────────────────────────────────────────
+// Periodically pops a thought bubble above a random peer, calibrated to their
+// intelligence level, during the active lesson.
+
+let _doubtTimer = null;
+
+function startDoubtLoop() {
+  stopDoubtLoop();
+  // First doubt fires 6–12 s after session starts
+  scheduleNextDoubt(6000 + Math.random() * 6000);
+}
+
+function stopDoubtLoop() {
+  if (_doubtTimer) { clearTimeout(_doubtTimer); _doubtTimer = null; }
+}
+
+function scheduleNextDoubt(ms) {
+  _doubtTimer = setTimeout(fireDoubt, ms);
+}
+
+async function fireDoubt() {
+  // Only show doubts during active teaching phases — not before class starts
+  const teachingPhases = ['lecture', 'qa', 'coldcall'];
+  if (!state.isActive || !teachingPhases.includes(state.phase)) {
+    scheduleNextDoubt(4000 + Math.random() * 4000);
+    return;
+  }
+  if (!rendererRef || !cameraRef || !peersRef.length) return;
+
+  // Pick a random peer (bias toward non-sleeping, non-answering)
+  const candidates = peersRef.filter(p => p.animState !== 'SLEEPING' && p.animState !== 'ANSWERING');
+  const pool = candidates.length ? candidates : peersRef;
+  const peer = pool[Math.floor(Math.random() * pool.length)];
+
+  // Project peer head world-position to screen
+  const worldPos = new THREE.Vector3();
+  peer.head.getWorldPosition(worldPos);
+  worldPos.y += 0.3; // float bubble above head
+  const proj = worldPos.clone().project(cameraRef);
+  const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
+  const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+
+  // Skip if peer is behind the player (clipped out of view)
+  if (proj.z > 1) {
+    scheduleNextDoubt(5000 + Math.random() * 6000);
+    return;
+  }
+
+  // Show fallback immediately, then silently swap with LLM-generated thought
+  const fallback = getPeerBubble(peer.name, state.conceptLabel);
+  showThoughtBubble(peer.name, fallback, { x: sx, y: sy });
+
+  const pdfCtx = state.subject
+    ? SUBJECTS[state.subject]?.concepts[state.conceptKey]?.pdfContext || null
+    : null;
+
+  // Only call LLM for doubt generation if we have a concept loaded
+  if (state.conceptLabel) {
+    generatePeerDoubt(peer.name, peer.level, state.conceptLabel, pdfCtx)
+      .then(thought => updateThoughtBubble(peer.name, thought));
+  }
+
+  // Next doubt in 12–22 seconds (give teacher room to speak)
+  scheduleNextDoubt(12000 + Math.random() * 10000);
 }
 
 // ─── Utility ──────────────────────────────────────────────────────────────
